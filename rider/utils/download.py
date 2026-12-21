@@ -51,7 +51,8 @@ RESOURCES = {
         "md5": "856f8c607bc2944f51ca9b7190b80a54",
         "description": "ESM2, ESMFold and Foldseek dependencies",
         "root": "submodule",
-        "archive_prefix": "submodule",
+        "archive_prefix": "root/gaoyang/westlake_emblab/Rider/submodule",
+        "alternate_prefixes": ("submodule",),
         "required": (
             "submodule/esm2_t12_35M_UR50D/model.safetensors",
             "submodule/esmfold_v1/pytorch_model.bin",
@@ -158,28 +159,24 @@ def _validate_member(member: tarfile.TarInfo, output_dir: Path) -> None:
             raise RuntimeError(f"Unsafe archive link: {member.name}")
 
 
-def _normalize_member(member: tarfile.TarInfo, resource: str) -> tarfile.TarInfo:
+def _normalize_path(name: str, resource: str) -> str:
     metadata = RESOURCES[resource]
-    prefix = metadata["archive_prefix"].rstrip("/")
-    original = member.name.rstrip("/")
-    if original == prefix:
-        relative = ""
-    elif original.startswith(prefix + "/"):
-        relative = original[len(prefix) + 1 :]
-    else:
-        raise RuntimeError(
-            f"Unexpected path in {metadata['filename']}: {member.name}"
-        )
+    original = name.rstrip("/")
+    for prefix in (metadata["archive_prefix"], *metadata.get("alternate_prefixes", ())):
+        if original == prefix:
+            return metadata["root"]
+        if original.startswith(prefix + "/"):
+            relative = original[len(prefix) + 1 :]
+            if relative.startswith("/") or ".." in relative.split("/"):
+                break
+            return posixpath.join(metadata["root"], relative)
+    raise RuntimeError(f"Unexpected path in {metadata['filename']}: {name}")
 
-    member.name = posixpath.join(metadata["root"], relative)
+
+def _normalize_member(member: tarfile.TarInfo, resource: str) -> tarfile.TarInfo:
+    member.name = _normalize_path(member.name, resource)
     if member.islnk():
-        link = member.linkname.rstrip("/")
-        if link == prefix:
-            member.linkname = metadata["root"]
-        elif link.startswith(prefix + "/"):
-            member.linkname = posixpath.join(
-                metadata["root"], link[len(prefix) + 1 :]
-            )
+        member.linkname = _normalize_path(member.linkname, resource)
     return member
 
 
@@ -206,23 +203,24 @@ def extract_archive(resource: str, archive_path: Path, rider_root: Path) -> None
             "Move it aside before extracting the verified archive."
         )
 
-    staging_root = Path(tempfile.mkdtemp(prefix=".rider_extracting_", dir=rider_root))
     print(f"Extracting {archive_path.name} into a temporary directory ...")
-    seen_expected_root = False
-    with tarfile.open(archive_path, "r:gz") as archive:
-        for member in archive:
-            member = _normalize_member(member, resource)
-            _validate_member(member, staging_root)
-            seen_expected_root = True
-            archive.extract(member, staging_root)
-    if not seen_expected_root or not _resource_is_installed(resource, staging_root):
-        raise RuntimeError(f"Extracted {archive_path.name}, but required Rider files are missing")
+    with tempfile.TemporaryDirectory(prefix=".rider_extracting_", dir=rider_root) as temp:
+        staging_root = Path(temp)
+        with tarfile.open(archive_path, "r:gz") as archive:
+            for member in archive:
+                member = _normalize_member(member, resource)
+                _validate_member(member, staging_root)
+                if hasattr(tarfile, "data_filter"):
+                    archive.extract(member, staging_root, filter="data")
+                else:
+                    archive.extract(member, staging_root)
+        if not _resource_is_installed(resource, staging_root):
+            raise RuntimeError(f"Extracted {archive_path.name}, but required Rider files are missing")
 
-    foldseek = staging_root / "submodule" / "foldseek" / "bin" / "foldseek"
-    if resource == "submodule" and foldseek.is_file():
-        foldseek.chmod(foldseek.stat().st_mode | 0o111)
-    (staging_root / metadata["root"]).replace(target_root)
-    staging_root.rmdir()
+        foldseek = staging_root / "submodule" / "foldseek" / "bin" / "foldseek"
+        if resource == "submodule" and foldseek.is_file():
+            foldseek.chmod(foldseek.stat().st_mode | 0o111)
+        (staging_root / metadata["root"]).replace(target_root)
     print(f"Installed {resource} at {target_root}")
 
 

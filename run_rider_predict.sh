@@ -12,7 +12,7 @@ cd "$SCRIPT_PATH"
 INPUT_DIR="$SCRIPT_PATH/test_data"                          # input dir
 OUTPUT_PATH="$SCRIPT_PATH/test_data/test_results"           # output dir
 WEIGHTS="$SCRIPT_PATH/checkpoint/checkpoint-19600/model.safetensors"
-RDRP_DB="$SCRIPT_PATH/Rider_RDSDB_30/pdbs" #change this to your own path contains .pdb files
+RDRP_DB="$SCRIPT_PATH/Rider_RDSDB30/pdbs" # change this to your own directory of PDB files
 SUBMODULE_DIR="$SCRIPT_PATH/submodule"
 
 # Debug output

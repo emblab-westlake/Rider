@@ -114,17 +114,20 @@ rider download-db submodule rdsdb30
 
 The command downloads resumable archives into `Rider/.rider_downloads/`, verifies their Zenodo MD5 checksums, retains the archives, and extracts them directly under the Rider root. Resource selection is explicit because the complete collection is approximately 23 GB compressed. Use `--download-only` to verify and retain archives without extraction, or `--rider-root /path/to/Rider` when running the command outside the repository.
 
-The same archives can alternatively be downloaded manually from Zenodo and extracted under the Rider root.
+If you saw `Unexpected path in submodule.tar.gz`, update your checkout and rerun
+`rider download-db submodule rdsdb30`. Rider reuses verified archives in
+`.rider_downloads/` and removes the original directory prefix during extraction.
+For manual downloads, place the archives in `.rider_downloads/` and run the same command.
 
 ✅ Required layout:
 ```sh
 Rider/
-└── submodule/
-    └── esmfold_v1/  
-    └── esm2_t12_35M_UR50D
-    └── foldseek 
+├── submodule/
+│   ├── esmfold_v1/
+│   ├── esm2_t12_35M_UR50D/
+│   └── foldseek/
 └── Rider_RDSDB30/ # recommended non-redundant RdRp database
-    └── pdbs/ 
+    └── pdbs/
 ```
 
 Alternatively, pass a custom path using:
@@ -134,40 +137,65 @@ Alternatively, pass a custom path using:
 Note: Foldseek and mmseqs2 are external binaries. Rider attempts to add submodule/foldseek/bin to PATH, but mmseqs2 usually needs separate installation (e.g., conda: `conda install -c bioconda mmseqs2`). Verify with `which mmseqs` and `mmseqs --version`.
 
 ## 🗄️ Training and Benchmark Data
-The comprehensive datasets used for training the Rider model and benchmarking its performance against other tools (e.g., LucaProt, PalmScan) will be made publicly available upon the official publication of the manuscript.
+**For prediction, skip to the [Quick run example](#-quick-run-example).** The repository
+includes the trained classifier in `checkpoint/checkpoint-19600/model.safetensors`.
+You do not need `train_data.fasta` or the training scripts to run `rider-predict`.
 
-Currently, the essential alignment databases (RSDB, RDSDB, RDSDB30) and dependency submodules required for running Rider are available on Zenodo:
+The [training and benchmark data](https://doi.org/10.5281/zenodo.21699105) are
+separate from the [prediction dependencies](https://doi.org/10.5281/zenodo.19247869).
+The training archive, `Rider_training_data_v1.0.0.tar.zst`, contains the following files.
 
-👉 **[Rider_Dependent_Databases_v1.1](https://doi.org/10.5281/zenodo.19247869)** 
+| Archive path | Relation to the training scripts |
+| --- | --- |
+| `full_positive_source/rider_positive_full_22087.faa` | Full positive source. Can supply `train_data.fasta` for a new split. |
+| `training_split/positive_train_19551.fasta`, `training_split/negative_train_97756.fasta` | Exported training rows. Using these as raw inputs would split the training set again. |
+| `training_split/combined_train_117307.fasta` | Both classes in tensor order. The wrapper expects separate inputs. |
+| `processed/train_input_ids.pt`, `processed/train_labels.pt` | Token IDs and matching labels for the exported split. The classifier expects 480-dimensional embeddings. |
 
 ### 🏋️ Model Training
-If you wish to retrain the Rider sequence classification model or generate training embeddings from your own custom datasets, we provide the necessary scripts in the src/train_data_generate/ directory.
+#### 1. Generate embeddings for a new training run
 
-#### 1. Training Data Generation
-The training data generation is split into two main steps:
+`src/train_data_generate/run.sh` creates new training and validation splits.
+It runs both `normal` and `hard_negative` modes and checks for all five FASTAs
+before starting. The default directory `src/train_data_generate/train_test_set/`
+is not included in the clone. Set `RAW_DIR` to a writable directory containing these files.
 
-1. Tokenization (step1_tokenize_fasta_to_pt.py): Converts raw .fasta protein sequences into tokenized PyTorch tensors (.pt) using the ESM2 tokenizer.
-2. Embedding Extraction & Dataset Building (step2_build_train_embedding.py): Passes the tokenized sequences through the ESM2 model to extract embeddings and splits them into training and validation sets. It supports both normal and hard_negative sampling modes (incorporating extra negative samples like proteases, capsids, and helicases).
-#### How to Run
-You can execute the data generation pipeline using the provided `run.sh` script. By default, it reads FASTA files from `src/train_data_generate/train_test_set/`, uses the bundled ESM2 model under `submodule/`, and writes results to `src/train_data_generate/training_data/`. Override `RAW_DIR`, `OUTPUT_DIR`, `ESM_PATH`, or `DEVICE` when your files are elsewhere.
+| Required filename | Input |
+| --- | --- |
+| `train_data.fasta` | Positive sequences, e.g. a copy of `rider_positive_full_22087.faa` |
+| `input_ids_nonvirus.fasta` | Your negative sequence pool in FASTA format |
+| `other_rna_protease_train_data.fasta` | Protease negatives |
+| `other_rna_capsid_train_data.fasta` | Capsid negatives |
+| `other_rna_helicase_train_data.fasta` | Helicase negatives |
+
+Supply your own four negative FASTAs. The archive does not include the original
+negative pools or validation split, so this creates a new dataset. Run from the
+repository root with the ESM2 files installed under `submodule/`.
+
 ```sh
-# Run with the default repository paths
-bash src/train_data_generate/run.sh
-
-# Example with custom data and GPU
 RAW_DIR=/path/to/train_test_set \
-OUTPUT_DIR=/path/to/training_data \
+OUTPUT_DIR="$PWD/training_data" \
 DEVICE=cuda:0 \
 bash src/train_data_generate/run.sh
 ```
 
 #### 2. Training the Rider Model
-Once the training embeddings (.pt files) are generated and saved in the training_data/ directory, you can train the core Rider classifier (a Transformer-based architecture).
+Choose one output prefix (`train_normal` or `train_hardneg_3extra`). The example
+below links its four outputs to the filenames expected by `train_rider.py`.
+Use a fresh `training_data/` directory to avoid mixing runs.
 
-Run the training script:
 ```sh
-# Set the visible GPU and start training
-CUDA_VISIBLE_DEVICES=0 python src/training/train_rider.py
+(
+    set -e
+    cd training_data
+    prefix=train_normal
+    ln -s "${prefix}_train_embeddings.pt" train.pt
+    ln -s "${prefix}_train_labels.pt" train_labels.pt
+    ln -s "${prefix}_val_embeddings.pt" validation.pt
+    ln -s "${prefix}_val_labels.pt" validation_labels.pt
+    cd ..
+    CUDA_VISIBLE_DEVICES=0 python src/training/train_rider.py
+)
 ```
 
 #### 3. Baseline Models
@@ -223,7 +251,7 @@ SCRIPT_PATH=$(dirname $(readlink -f "$0"))
 INPUT_DIR="$SCRIPT_PATH/test_data"                          # input dir
 OUTPUT_PATH="$SCRIPT_PATH/test_data/test_results"           # output dir
 WEIGHTS="$SCRIPT_PATH/checkpoint/checkpoint-19600/model.safetensors"
-RDRP_DB="$SCRIPT_PATH/Rider_RDSDB/pdbs" # change this to your own path
+RDRP_DB="$SCRIPT_PATH/Rider_RDSDB30/pdbs" # change this to your own path
 SUBMODULE_DIR="$SCRIPT_PATH/submodule"
 
 # Debug output
@@ -332,7 +360,7 @@ SCRIPT_PATH=$(dirname $(readlink -f "$0"))
 INPUT_FAA="$SCRIPT_PATH/test_data/test_AJ004930_1.faa"
 OUTPUT_PATH="$SCRIPT_PATH/test_data/test_results"
 WEIGHTS="$SCRIPT_PATH/checkpoint/checkpoint-19600/model.safetensors"
-RDRP_DB="$SCRIPT_PATH/Rider_RDSDB/pdbs"
+RDRP_DB="$SCRIPT_PATH/Rider_RDSDB30/pdbs"
 SUBMODULE_DIR="$SCRIPT_PATH/submodule"
 
 CUDA_VISIBLE_DEVICES=1 \
